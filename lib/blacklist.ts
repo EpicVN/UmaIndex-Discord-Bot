@@ -7,6 +7,11 @@ import {
 } from "discord.js";
 import { BlacklistTargetType, PrismaClient } from "@prisma/client";
 
+const ALLOWED_ROLE_NAME = "Uma Index Keepers";
+
+/**
+ * Normalize an X/Twitter handle or profile URL into a lowercase handle without "@".
+ */
 export function parseXHandle(input: string): string {
   return input
     .trim()
@@ -17,57 +22,98 @@ export function parseXHandle(input: string): string {
     .toLowerCase();
 }
 
+/**
+ * Verify whether the invoking user is allowed to manage the blacklist.
+ */
+function hasKeeperPermission(
+  interaction: ChatInputCommandInteraction,
+): boolean {
+  if (!interaction.inGuild() || !interaction.member) return false;
+
+  // 1. Allow if the user matches ADMIN_USER_ID in .env
+  if (
+    process.env.ADMIN_USER_ID &&
+    interaction.user.id === process.env.ADMIN_USER_ID
+  ) {
+    return true;
+  }
+
+  // 2. Allow if the user has Administrator permission in the server
+  if (interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
+    return true;
+  }
+
+  // 3. Check for the "Uma Index Keepers" role (or KEEPER_ROLE_ID if configured)
+  const keeperRoleId = process.env.KEEPER_ROLE_ID?.trim();
+  const roles = interaction.member.roles;
+
+  if ("cache" in roles) {
+    return roles.cache.some(
+      (role) =>
+        (keeperRoleId && role.id === keeperRoleId) ||
+        role.name.toLowerCase() === ALLOWED_ROLE_NAME.toLowerCase(),
+    );
+  }
+
+  if (keeperRoleId && Array.isArray(roles)) {
+    return roles.includes(keeperRoleId);
+  }
+
+  return false;
+}
+
 export const blacklistCommandData = new SlashCommandBuilder()
   .setName("blacklist")
-  .setDescription("Quản lý danh sách tài khoản X bị chặn khi crawl daily")
-  .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+  .setDescription("Manage blacklisted X accounts skipped during daily updates")
   .addSubcommand((sub) =>
     sub
       .setName("add")
-      .setDescription("Thêm tài khoản X vào blacklist")
+      .setDescription("Add an X account to the blacklist")
       .addStringOption((opt) =>
         opt
           .setName("handle")
           .setDescription(
-            "Handle hoặc link X (vd: to_zaemon, @to_zaemon, https://x.com/to_zaemon)",
+            "X handle or profile URL (e.g. to_zaemon, @to_zaemon, https://x.com/to_zaemon)",
           )
           .setRequired(true),
       )
       .addStringOption((opt) =>
         opt
           .setName("type")
-          .setDescription("Phạm vi chặn (mặc định: ALL)")
+          .setDescription("Blacklist scope (default: ALL)")
           .addChoices(
-            { name: "Cả Artist & Translator (ALL)", value: "ALL" },
-            { name: "Chỉ Artist", value: "ARTIST" },
-            { name: "Chỉ Translator", value: "TRANSLATOR" },
+            { name: "Both Artist & Translator (ALL)", value: "ALL" },
+            { name: "Artist Only", value: "ARTIST" },
+            { name: "Translator Only", value: "TRANSLATOR" },
           ),
       )
       .addStringOption((opt) =>
-        opt.setName("reason").setDescription("Lý do chặn (không bắt buộc)"),
+        opt
+          .setName("reason")
+          .setDescription("Reason for blacklisting (optional)"),
       ),
   )
   .addSubcommand((sub) =>
     sub
       .setName("remove")
-      .setDescription("Gỡ tài khoản X khỏi blacklist")
+      .setDescription("Remove an X account from the blacklist")
       .addStringOption((opt) =>
         opt
           .setName("handle")
-          .setDescription("Handle hoặc link X cần gỡ")
+          .setDescription("X handle or profile URL to remove")
           .setRequired(true),
       ),
   )
   .addSubcommand((sub) =>
     sub
       .setName("list")
-      .setDescription("Xem danh sách tài khoản đang bị chặn")
+      .setDescription("View all currently blacklisted accounts")
       .addStringOption((opt) =>
         opt
           .setName("type")
-          .setDescription("Lọc theo loại")
+          .setDescription("Filter by blacklist type")
           .addChoices(
-            { name: "Tất cả", value: "ALL_FILTER" },
+            { name: "All", value: "ALL_FILTER" },
             { name: "Artist", value: "ARTIST" },
             { name: "Translator", value: "TRANSLATOR" },
           ),
@@ -78,17 +124,15 @@ export async function handleBlacklistCommand(
   interaction: ChatInputCommandInteraction,
   prisma: PrismaClient,
 ): Promise<void> {
-  if (
-    process.env.ADMIN_USER_ID &&
-    interaction.user.id !== process.env.ADMIN_USER_ID
-  ) {
+  if (!hasKeeperPermission(interaction)) {
     await interaction.reply({
-      content: "⛔ Bạn không có quyền thực hiện lệnh này.",
+      content: `⛔ Only members with the **${ALLOWED_ROLE_NAME}** role can use this command.`,
       flags: MessageFlags.Ephemeral,
     });
     return;
   }
 
+  // Defer reply ephemerally to avoid Discord's 3-second interaction timeout
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   try {
@@ -102,7 +146,7 @@ export async function handleBlacklistCommand(
       const reason = interaction.options.getString("reason") || null;
 
       if (!handle || !/^[a-z0-9_.-]+$/i.test(handle)) {
-        await interaction.editReply("❌ Handle không hợp lệ.");
+        await interaction.editReply("❌ Invalid handle.");
         return;
       }
 
@@ -122,7 +166,7 @@ export async function handleBlacklistCommand(
       });
 
       await interaction.editReply(
-        `✅ Đã đưa **@${saved.handle}** vào blacklist (Loại: \`${saved.type}\`${saved.reason ? ` — Lý do: *${saved.reason}*` : ""}).`,
+        `✅ Added **@${saved.handle}** to the blacklist (Type: \`${saved.type}\`${saved.reason ? ` — Reason: *${saved.reason}*` : ""}).`,
       );
       return;
     }
@@ -132,7 +176,7 @@ export async function handleBlacklistCommand(
       const handle = parseXHandle(rawHandle);
 
       if (!handle) {
-        await interaction.editReply("❌ Handle không hợp lệ.");
+        await interaction.editReply("❌ Invalid handle.");
         return;
       }
 
@@ -142,12 +186,14 @@ export async function handleBlacklistCommand(
 
       if (deleted.count === 0) {
         await interaction.editReply(
-          `⚠️ Không tìm thấy **@${handle}** trong blacklist.`,
+          `⚠️ **@${handle}** was not found in the blacklist.`,
         );
         return;
       }
 
-      await interaction.editReply(`🗑️ Đã gỡ **@${handle}** khỏi blacklist.`);
+      await interaction.editReply(
+        `🗑️ Removed **@${handle}** from the blacklist.`,
+      );
       return;
     }
 
@@ -165,7 +211,7 @@ export async function handleBlacklistCommand(
       });
 
       if (list.length === 0) {
-        await interaction.editReply("📭 Danh sách blacklist hiện đang trống.");
+        await interaction.editReply("📭 The blacklist is currently empty.");
         return;
       }
 
@@ -175,7 +221,7 @@ export async function handleBlacklistCommand(
       );
 
       const embed = new EmbedBuilder()
-        .setTitle(`🛡️ Blacklist Accounts (${list.length})`)
+        .setTitle(`🛡️ Blacklisted Accounts (${list.length})`)
         .setColor(0xf43f5e)
         .setDescription(lines.join("\n").slice(0, 4000));
 
@@ -184,7 +230,7 @@ export async function handleBlacklistCommand(
   } catch (err) {
     console.error("[/blacklist] Error:", err);
     await interaction.editReply(
-      `❌ Đã xảy ra lỗi khi thao tác với database: \`${err instanceof Error ? err.message : String(err)}\``,
+      `❌ An error occurred while accessing the database: \`${err instanceof Error ? err.message : String(err)}\``,
     );
   }
 }
