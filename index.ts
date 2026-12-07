@@ -826,7 +826,39 @@ process.on("unhandledRejection", (reason) => {
   console.error("❌ Unhandled Promise Rejection:", reason);
 });
 
-client.login(process.env.DISCORD_BOT_TOKEN).catch((err) => {
+async function startBot() {
+  const token = process.env.DISCORD_BOT_TOKEN;
+  if (!token) {
+    console.error("❌ Missing DISCORD_BOT_TOKEN in Environment Variables!");
+    process.exit(1);
+  }
+
+  try {
+    const res = await fetch("https://discord.com/api/v10/gateway/bot", {
+      headers: { Authorization: `Bot ${token}` },
+      signal: AbortSignal.timeout(10000),
+    });
+
+    const retryAfter = res.headers.get("retry-after") ?? "none";
+    const bodyPreview = (await res.text()).slice(0, 150);
+    console.log(
+      `🌐 Discord /gateway/bot check -> Status: ${res.status} | Retry-After: ${retryAfter} | Body: ${bodyPreview}`,
+    );
+
+    if (res.status === 429) {
+      console.error(
+        "🚨 This Render region's shared IP is rate-limited (429) by Discord!",
+      );
+      return;
+    }
+  } catch (err) {
+    console.error("⚠️ Pre-check failed:", err);
+  }
+
+  await client.login(token);
+}
+
+startBot().catch((err) => {
   console.error("❌ Discord login failed:", err);
   process.exit(1);
 });
