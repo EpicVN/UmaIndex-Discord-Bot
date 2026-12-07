@@ -4,6 +4,8 @@ import express from "express";
 import { scrapeTweetData } from "./lib/api-twitter-scraper";
 import { scrapePixivMetadata, extractPixivId } from "./lib/scraper-pixiv";
 
+import { blacklistCommandData, handleBlacklistCommand } from "./lib/blacklist";
+
 // Khởi tạo Prisma và Discord Client
 const prisma = new PrismaClient();
 const client = new Client({ intents: [GatewayIntentBits.Guilds] });
@@ -48,8 +50,15 @@ app.listen(PORT, () =>
 // ============================================================================
 // 2. DISCORD EVENT LISTENERS
 // ============================================================================
-client.once("ready", () => {
+client.once("ready", async () => {
   console.log(`Bot logged in successfully as ${client.user?.tag}`);
+
+  try {
+    await client.application?.commands.create(blacklistCommandData);
+    console.log("✅ Registered /blacklist slash command.");
+  } catch (err) {
+    console.error("❌ Failed to register /blacklist command:", err);
+  }
 });
 
 client.on("interactionCreate", async (interaction) => {
@@ -57,6 +66,11 @@ client.on("interactionCreate", async (interaction) => {
   // XỬ LÝ LỆNH /scrape
   // -------------------------------------------------------------------------
   if (interaction.isChatInputCommand()) {
+    if (interaction.commandName === "blacklist") {
+      await handleBlacklistCommand(interaction, prisma);
+      return;
+    }
+
     if (interaction.commandName === "scrape") {
       const transUrl = interaction.options.getString("url", true);
       const explicitOrigUrl =
